@@ -1,0 +1,25 @@
+"""Runtime settings, read from environment variables only.
+
+Secrets never live in code or config files committed to the repo.
+See `.env.example` for the supported variables.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Settings:
+    app_name: str = "cascadegate"
+    environment: str = "development"
+    redis_url: str = "redis://localhost:6379/0"
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        return cls(
+            app_name=os.environ.get("APP_NAME", cls.app_name),
+            environment=os.environ.get("APP_ENV", cls.environment),
+            redis_url=os.environ.get("REDIS_URL", cls.redis_url),
+        )
