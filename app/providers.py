@@ -73,6 +73,14 @@ class ProviderRefusalError(ProviderError):
     """The provider refused to answer (content policy or similar)."""
 
 
+class ProviderClientError(ProviderError):
+    """The provider rejected the request with a non-retryable 4xx."""
+
+    def __init__(self, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 @runtime_checkable
 class Provider(Protocol):
     """The contract every model backend implements."""

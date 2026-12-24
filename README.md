@@ -67,6 +67,16 @@ Provider keys are referenced by environment-variable name only
 shipped file is example pricing — replace it with your provider's current
 numbers and update `as_of`. Inspect the effective policy at `GET /v1/policy`.
 
+## Providers
+
+By default the gateway serves through the deterministic mock provider
+(`PROVIDER_MODE=mock`) — free and reproducible. Set `PROVIDER_MODE=http`
+to serve through the policy's default tier using the OpenAI-compatible
+HTTP adapter, which works with OpenAI, Groq, OpenRouter, Ollama, vLLM, or
+anything speaking the same API. Endpoint and model come from
+`app/policy.yaml`; the API key comes from the environment variable the
+policy names (`api_key_env`). Switching providers is config only.
+
 Run the checks CI runs:
 
 ```bash

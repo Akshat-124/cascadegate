@@ -1,11 +1,11 @@
 """CascadeGate API entrypoint.
 
 OpenAI-compatible `POST /v1/chat/completions` surface with request IDs,
-structured logging, and the standard error envelope. Requests currently
-round-trip through the deterministic mock provider (#4); the HTTP provider
-adapter (#5), rules router (#6), and cascade (#9) replace that wiring in
-later issues. Mock answers are labelled as mock output, never presented
-as real model responses.
+structured logging, and the standard error envelope. Requests round-trip
+through the deterministic mock provider by default, or the
+OpenAI-compatible HTTP adapter with PROVIDER_MODE=http; the rules router
+(#6) and cascade (#9) take over tier selection in later issues. Mock
+answers are labelled as mock output, never presented as real responses.
 """
 
 from __future__ import annotations
@@ -20,15 +20,16 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app import __version__
 from app.config import Settings
 from app.errors import http_exception_handler, validation_exception_handler
+from app.http_provider import OpenAICompatibleProvider
 from app.middleware import RequestContextMiddleware
 from app.policy import load_policy
 from app.providers import (
     CompletionRequest,
     MockProvider,
     Provider,
+    ProviderError,
     ProviderMessage,
     ProviderRefusalError,
-    ProviderServerError,
     ProviderTimeoutError,
 )
 from app.schemas import (
@@ -42,9 +43,19 @@ from app.schemas import (
 settings = Settings.from_env()
 # Fail fast: an invalid routing policy must stop startup, never route traffic.
 policy = load_policy(settings.policy_path)
-# Until the HTTP adapter (#5) and router (#6) land, the gateway serves
-# through the deterministic mock provider so the full request path is real.
-provider: Provider = MockProvider()
+# PROVIDER_MODE=mock (default) serves deterministically and free;
+# PROVIDER_MODE=http serves through the policy's default tier via the
+# OpenAI-compatible adapter. The router (#6) picks tiers per request later.
+if settings.provider_mode == "http":
+    provider: Provider = OpenAICompatibleProvider.from_tier(
+        policy.tier(policy.routing.default_tier)
+    )
+elif settings.provider_mode == "mock":
+    provider = MockProvider()
+else:
+    raise RuntimeError(
+        f"Unknown PROVIDER_MODE '{settings.provider_mode}'; expected 'mock' or 'http'"
+    )
 
 app = FastAPI(
     title="CascadeGate",
@@ -134,7 +145,8 @@ async def create_chat_completion(
         raise HTTPException(status_code=504, detail=str(exc)) from exc
     except ProviderRefusalError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except ProviderServerError as exc:
+    except ProviderError as exc:
+        # Typed provider failure; clients get the clean message, never a trace.
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     return ChatCompletionResponse(
