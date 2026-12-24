@@ -1,10 +1,11 @@
 """CascadeGate API entrypoint.
 
-Issue #2 scope: the OpenAI-compatible `POST /v1/chat/completions` surface
-with request IDs, structured logging, and the standard error envelope.
-Routing policy (#3), provider adapters (#4/#5), and the cascade (#9) plug
-into this endpoint in later issues; until then it answers with a clearly
-labelled stub completion so SDK clients can integrate against the contract.
+OpenAI-compatible `POST /v1/chat/completions` surface with request IDs,
+structured logging, and the standard error envelope. Requests currently
+round-trip through the deterministic mock provider (#4); the HTTP provider
+adapter (#5), rules router (#6), and cascade (#9) replace that wiring in
+later issues. Mock answers are labelled as mock output, never presented
+as real model responses.
 """
 
 from __future__ import annotations
@@ -21,6 +22,15 @@ from app.config import Settings
 from app.errors import http_exception_handler, validation_exception_handler
 from app.middleware import RequestContextMiddleware
 from app.policy import load_policy
+from app.providers import (
+    CompletionRequest,
+    MockProvider,
+    Provider,
+    ProviderMessage,
+    ProviderRefusalError,
+    ProviderServerError,
+    ProviderTimeoutError,
+)
 from app.schemas import (
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -32,6 +42,9 @@ from app.schemas import (
 settings = Settings.from_env()
 # Fail fast: an invalid routing policy must stop startup, never route traffic.
 policy = load_policy(settings.policy_path)
+# Until the HTTP adapter (#5) and router (#6) land, the gateway serves
+# through the deterministic mock provider so the full request path is real.
+provider: Provider = MockProvider()
 
 app = FastAPI(
     title="CascadeGate",
@@ -44,11 +57,6 @@ app = FastAPI(
 app.add_middleware(RequestContextMiddleware)
 app.add_exception_handler(RequestValidationError, validation_exception_handler)
 app.add_exception_handler(StarletteHTTPException, http_exception_handler)
-
-
-def _estimate_tokens(text: str) -> int:
-    """Rough whitespace token estimate until real provider usage lands (#5/#7)."""
-    return max(1, len(text.split()))
 
 
 @app.get("/healthz", tags=["ops"])
@@ -100,7 +108,7 @@ def policy_summary() -> dict:
     response_model=ChatCompletionResponse,
     tags=["chat"],
 )
-def create_chat_completion(
+async def create_chat_completion(
     payload: ChatCompletionRequest, request: Request
 ) -> ChatCompletionResponse:
     if payload.stream:
@@ -109,28 +117,40 @@ def create_chat_completion(
             detail="Streaming is not supported yet; send stream=false.",
         )
 
-    # Stub completion: provider routing arrives in issues #3-#5 and #9.
-    # The response is labelled as a stub so nobody mistakes it for a model answer.
-    content = (
-        "CascadeGate stub response: the API contract is live, "
-        "model routing lands in later issues."
-    )
-    prompt_tokens = sum(_estimate_tokens(message.content) for message in payload.messages)
-    completion_tokens = _estimate_tokens(content)
+    try:
+        result = await provider.complete(
+            CompletionRequest(
+                model=payload.model,
+                messages=[
+                    ProviderMessage(role=message.role, content=message.content)
+                    for message in payload.messages
+                ],
+                temperature=payload.temperature,
+                max_tokens=payload.max_tokens,
+                request_id=getattr(request.state, "request_id", None),
+            )
+        )
+    except ProviderTimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except ProviderRefusalError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ProviderServerError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
     return ChatCompletionResponse(
         id=f"chatcmpl-{uuid.uuid4().hex}",
         created=int(time.time()),
-        model=payload.model,
+        model=result.model,
         choices=[
             Choice(
                 index=0,
-                message=ChatMessage(role="assistant", content=content),
-                finish_reason="stop",
+                message=ChatMessage(role="assistant", content=result.text),
+                finish_reason=result.finish_reason,
             )
         ],
         usage=Usage(
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=prompt_tokens + completion_tokens,
+            prompt_tokens=result.usage.prompt_tokens,
+            completion_tokens=result.usage.completion_tokens,
+            total_tokens=result.usage.total_tokens,
         ),
     )

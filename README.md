@@ -42,7 +42,8 @@ pip install -e ".[dev]"
 uvicorn app.main:app --reload
 ```
 
-Try the OpenAI-compatible endpoint (stub completion until provider routing lands):
+Try the OpenAI-compatible endpoint (served by the deterministic mock
+provider until the HTTP adapter and router land):
 
 ```bash
 curl -i http://127.0.0.1:8000/v1/chat/completions \
