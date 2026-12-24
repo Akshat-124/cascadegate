@@ -20,6 +20,7 @@ from app import __version__
 from app.config import Settings
 from app.errors import http_exception_handler, validation_exception_handler
 from app.middleware import RequestContextMiddleware
+from app.policy import load_policy
 from app.schemas import (
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -29,6 +30,8 @@ from app.schemas import (
 )
 
 settings = Settings.from_env()
+# Fail fast: an invalid routing policy must stop startup, never route traffic.
+policy = load_policy(settings.policy_path)
 
 app = FastAPI(
     title="CascadeGate",
@@ -63,6 +66,32 @@ def root() -> dict[str, str]:
         "docs": "/docs",
         "health": "/healthz",
         "chat_completions": "/v1/chat/completions",
+        "policy": "/v1/policy",
+    }
+
+
+@app.get("/v1/policy", tags=["ops"])
+def policy_summary() -> dict:
+    """Effective routing policy summary. Contains no secrets: provider keys
+    are referenced by environment-variable name only and never exposed."""
+    return {
+        "version": policy.version,
+        "tiers": {
+            name: {
+                "provider": tier.provider.name,
+                "model": tier.model,
+                "pricing": {
+                    "currency": tier.pricing.currency,
+                    "input_per_1m_tokens": tier.pricing.input_per_1m_tokens,
+                    "output_per_1m_tokens": tier.pricing.output_per_1m_tokens,
+                    "as_of": tier.pricing.as_of.isoformat(),
+                },
+            }
+            for name, tier in policy.tiers.items()
+        },
+        "routing": policy.routing.model_dump(),
+        "slo": policy.slo.model_dump(),
+        "cache": policy.cache.model_dump(),
     }
 
 

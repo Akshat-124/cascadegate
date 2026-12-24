@@ -15,6 +15,7 @@ class Settings:
     app_name: str = "cascadegate"
     environment: str = "development"
     redis_url: str = "redis://localhost:6379/0"
+    policy_path: str | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -22,4 +23,5 @@ class Settings:
             app_name=os.environ.get("APP_NAME", cls.app_name),
             environment=os.environ.get("APP_ENV", cls.environment),
             redis_url=os.environ.get("REDIS_URL", cls.redis_url),
+            policy_path=os.environ.get("POLICY_PATH") or None,
         )

@@ -54,6 +54,18 @@ Every response carries an `X-Request-Id` header; errors use the standard
 OpenAI error envelope. Existing OpenAI SDK clients work by changing only
 `base_url` to `http://127.0.0.1:8000/v1`.
 
+## Routing policy
+
+Model tiers (cheap/mid/frontier), provider endpoints, dated pricing, SLOs,
+tenant budgets, and cache safety flags live in
+[`app/policy.yaml`](app/policy.yaml) — reviewed config, never hardcoded in
+Python. The app validates the policy at startup and fails fast with a clear
+error if it is invalid. Point `POLICY_PATH` at another file to override it.
+Provider keys are referenced by environment-variable name only
+(`api_key_env`); secrets never live in the policy file. Pricing in the
+shipped file is example pricing — replace it with your provider's current
+numbers and update `as_of`. Inspect the effective policy at `GET /v1/policy`.
+
 Run the checks CI runs:
 
 ```bash

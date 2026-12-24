@@ -1,0 +1,71 @@
+# CascadeGate routing policy.
+#
+# Routing rules and prices change often, so they live here in reviewed
+# config — never hardcoded in Python. Secrets never live here either:
+# `api_key_env` names the environment variable that holds the key.
+#
+# Pricing below is EXAMPLE pricing for local development and tests.
+# Replace it with your provider's current pricing and update `as_of`
+# whenever you do. Cost accounting (#7) reads these numbers.
+
+version: 1
+
+tiers:
+  cheap:
+    provider:
+      name: ollama-local
+      base_url: http://localhost:11434/v1
+      api_key_env: null
+      timeout_seconds: 30
+    model: llama3.1:8b
+    pricing:
+      currency: USD
+      input_per_1m_tokens: 0.0
+      output_per_1m_tokens: 0.0
+      as_of: 2026-12-24
+
+  mid:
+    provider:
+      name: openrouter
+      base_url: https://openrouter.ai/api/v1
+      api_key_env: OPENROUTER_API_KEY
+      timeout_seconds: 30
+    model: example/mid-model
+    pricing:
+      currency: USD
+      input_per_1m_tokens: 0.50
+      output_per_1m_tokens: 1.50
+      as_of: 2026-12-24
+
+  frontier:
+    provider:
+      name: openai
+      base_url: https://api.openai.com/v1
+      api_key_env: OPENAI_API_KEY
+      timeout_seconds: 60
+    model: example/frontier-model
+    pricing:
+      currency: USD
+      input_per_1m_tokens: 2.50
+      output_per_1m_tokens: 10.00
+      as_of: 2026-12-24
+
+routing:
+  default_tier: cheap
+  escalation_order: [cheap, mid, frontier]
+  max_attempts: 3
+
+slo:
+  max_latency_ms: 8000
+  quality_floor: 0.90
+  max_cost_per_request_usd: 0.05
+
+tenants:
+  default:
+    monthly_budget_usd: 50.0
+    requests_per_minute: 60
+
+cache:
+  enabled: true
+  ttl_seconds: 3600
+  no_cache_risk_flags: [pii, finance, medical, legal, personalized, time_sensitive]
