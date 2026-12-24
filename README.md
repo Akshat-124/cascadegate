@@ -1,2 +1,73 @@
-# cascadegate
-SLO-aware LLM routing gateway — cheap-first cascade, deterministic verification, semantic cache, eval-proven cost/quality trade-offs.
+# CascadeGate
+
+**SLO-aware LLM routing gateway** — routes each request to the cheapest model
+that can meet a quality, latency, and cost SLO, and proves the trade-off with
+evals instead of vibes.
+
+> Status: early development. Issue #1 (scaffold) is in progress; routing,
+> verification, and evals land issue by issue. See the
+> [issue tracker](https://github.com/Akshat-124/cascadegate/issues) and the
+> [epic](https://github.com/Akshat-124/cascadegate/issues/20) for the roadmap.
+> No performance or cost results are claimed until the eval harness measures them.
+
+## Why
+
+Every product running LLMs in production pays three bills: model cost, latency,
+and provider outages. Sending every request to a frontier model is simple and
+expensive; sending everything to a cheap model is fast and sometimes wrong.
+CascadeGate is the layer in between:
+
+1. **Classify** the request (task type, complexity, risk, output format).
+2. **Try cheap first** for simple, low-risk work.
+3. **Verify** the answer with deterministic checks — never model self-confidence alone.
+4. **Escalate** to a stronger model only when verification fails or risk is high.
+5. **Cache** semantically similar, non-sensitive answers.
+6. **Account** for every token, millisecond, and cent per request.
+
+## Quickstart
+
+With Docker (app + Redis):
+
+```bash
+docker compose up --build
+curl http://127.0.0.1:8000/healthz
+```
+
+Local development:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+uvicorn app.main:app --reload
+```
+
+Run the checks CI runs:
+
+```bash
+ruff check .
+pytest -q
+```
+
+## Repository layout
+
+```text
+app/        FastAPI service (API, router, verifier, providers, cache)
+tests/      Unit and integration tests (mock providers; CI never calls paid APIs)
+evals/      Golden dataset and baseline comparison harness
+deploy/     Deployment assets (Compose today; Helm later)
+.github/    CI workflows and PR template
+```
+
+## Working agreement
+
+One issue = one branch = one PR. Conventional commits. Every PR links its
+issue (`Closes #N`), explains what changed, and shows how it was tested.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Roadmap
+
+Tracked in GitHub issues: OpenAI-compatible API → routing policy → provider
+adapters → rules router → cost accounting → verifier → cascade escalation →
+golden-dataset evals → semantic cache → resilience → learned router →
+observability → Helm/k6 → demo. MCP tools are a later backlog item.
