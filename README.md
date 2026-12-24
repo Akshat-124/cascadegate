@@ -4,8 +4,8 @@
 that can meet a quality, latency, and cost SLO, and proves the trade-off with
 evals instead of vibes.
 
-> Status: early development. Issue #1 (scaffold) is in progress; routing,
-> verification, and evals land issue by issue. See the
+> Status: early development. Scaffold and the OpenAI-compatible API surface
+> are in place; routing, verification, and evals land issue by issue. See the
 > [issue tracker](https://github.com/Akshat-124/cascadegate/issues) and the
 > [epic](https://github.com/Akshat-124/cascadegate/issues/20) for the roadmap.
 > No performance or cost results are claimed until the eval harness measures them.
@@ -41,6 +41,18 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 uvicorn app.main:app --reload
 ```
+
+Try the OpenAI-compatible endpoint (stub completion until provider routing lands):
+
+```bash
+curl -i http://127.0.0.1:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"cascadegate/auto","messages":[{"role":"user","content":"Say hello."}]}'
+```
+
+Every response carries an `X-Request-Id` header; errors use the standard
+OpenAI error envelope. Existing OpenAI SDK clients work by changing only
+`base_url` to `http://127.0.0.1:8000/v1`.
 
 Run the checks CI runs:
 

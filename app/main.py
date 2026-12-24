@@ -1,16 +1,32 @@
 """CascadeGate API entrypoint.
 
-Issue #1 scope: a runnable service spine with health reporting.
-The OpenAI-compatible chat endpoint lands in issue #2; routing,
-verification, and cascade orchestration follow in later issues.
+Issue #2 scope: the OpenAI-compatible `POST /v1/chat/completions` surface
+with request IDs, structured logging, and the standard error envelope.
+Routing policy (#3), provider adapters (#4/#5), and the cascade (#9) plug
+into this endpoint in later issues; until then it answers with a clearly
+labelled stub completion so SDK clients can integrate against the contract.
 """
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+import time
+import uuid
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import __version__
 from app.config import Settings
+from app.errors import http_exception_handler, validation_exception_handler
+from app.middleware import RequestContextMiddleware
+from app.schemas import (
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    ChatMessage,
+    Choice,
+    Usage,
+)
 
 settings = Settings.from_env()
 
@@ -22,6 +38,14 @@ app = FastAPI(
     ),
     version=__version__,
 )
+app.add_middleware(RequestContextMiddleware)
+app.add_exception_handler(RequestValidationError, validation_exception_handler)
+app.add_exception_handler(StarletteHTTPException, http_exception_handler)
+
+
+def _estimate_tokens(text: str) -> int:
+    """Rough whitespace token estimate until real provider usage lands (#5/#7)."""
+    return max(1, len(text.split()))
 
 
 @app.get("/healthz", tags=["ops"])
@@ -38,4 +62,46 @@ def root() -> dict[str, str]:
         "environment": settings.environment,
         "docs": "/docs",
         "health": "/healthz",
+        "chat_completions": "/v1/chat/completions",
     }
+
+
+@app.post(
+    "/v1/chat/completions",
+    response_model=ChatCompletionResponse,
+    tags=["chat"],
+)
+def create_chat_completion(
+    payload: ChatCompletionRequest, request: Request
+) -> ChatCompletionResponse:
+    if payload.stream:
+        raise HTTPException(
+            status_code=400,
+            detail="Streaming is not supported yet; send stream=false.",
+        )
+
+    # Stub completion: provider routing arrives in issues #3-#5 and #9.
+    # The response is labelled as a stub so nobody mistakes it for a model answer.
+    content = (
+        "CascadeGate stub response: the API contract is live, "
+        "model routing lands in later issues."
+    )
+    prompt_tokens = sum(_estimate_tokens(message.content) for message in payload.messages)
+    completion_tokens = _estimate_tokens(content)
+    return ChatCompletionResponse(
+        id=f"chatcmpl-{uuid.uuid4().hex}",
+        created=int(time.time()),
+        model=payload.model,
+        choices=[
+            Choice(
+                index=0,
+                message=ChatMessage(role="assistant", content=content),
+                finish_reason="stop",
+            )
+        ],
+        usage=Usage(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=prompt_tokens + completion_tokens,
+        ),
+    )
