@@ -18,6 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import __version__
+from app.accounting import UsageLedger
 from app.config import Settings
 from app.errors import http_exception_handler, validation_exception_handler
 from app.http_provider import OpenAICompatibleProvider
@@ -45,6 +46,7 @@ settings = Settings.from_env()
 # Fail fast: an invalid routing policy must stop startup, never route traffic.
 policy = load_policy(settings.policy_path)
 router = RulesRouter(policy)
+ledger = UsageLedger(policy)
 # PROVIDER_MODE=mock (default) serves deterministically and free, one mock
 # per tier; PROVIDER_MODE=http serves each tier through its policy endpoint
 # via the OpenAI-compatible adapter.
@@ -92,6 +94,7 @@ def root() -> dict[str, str]:
         "health": "/healthz",
         "chat_completions": "/v1/chat/completions",
         "policy": "/v1/policy",
+        "usage": "/usage",
     }
 
 
@@ -118,6 +121,13 @@ def policy_summary() -> dict:
         "slo": policy.slo.model_dump(),
         "cache": policy.cache.model_dump(),
     }
+
+
+@app.get("/usage", tags=["ops"])
+@app.get("/v1/usage", tags=["ops"])
+def usage_summary(tenant: str | None = None) -> dict:
+    """Token/cost totals per tenant, tier, and model, with pricing dates."""
+    return ledger.summary(tenant=tenant)
 
 
 @app.post(
@@ -164,6 +174,15 @@ async def create_chat_completion(
     except ProviderError as exc:
         # Typed provider failure; clients get the clean message, never a trace.
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    tenant = (request.headers.get("X-Tenant-Id") or "default")[:64]
+    cost = ledger.record(
+        tenant=tenant,
+        tier=decision.tier,
+        model=result.model,
+        usage=result.usage,
+    )
+    response.headers["X-Cost-Estimate"] = format(cost.normalize(), "f")
 
     return ChatCompletionResponse(
         id=f"chatcmpl-{uuid.uuid4().hex}",
