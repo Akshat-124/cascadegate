@@ -41,6 +41,7 @@ from app.schemas import (
     Choice,
     Usage,
 )
+from app.verifier import verify_answer
 
 settings = Settings.from_env()
 # Fail fast: an invalid routing policy must stop startup, never route traffic.
@@ -183,6 +184,13 @@ async def create_chat_completion(
         usage=result.usage,
     )
     response.headers["X-Cost-Estimate"] = format(cost.normalize(), "f")
+    # Deterministic verification (#8); escalation on failure lands in #9.
+    verification = verify_answer(
+        result.text, requires_json=decision.features.requires_json
+    )
+    response.headers["X-Verification"] = "pass" if verification.passed else "fail"
+    if verification.failures:
+        response.headers["X-Verification-Failures"] = ",".join(verification.failures)
 
     return ChatCompletionResponse(
         id=f"chatcmpl-{uuid.uuid4().hex}",
