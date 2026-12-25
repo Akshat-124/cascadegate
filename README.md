@@ -87,6 +87,15 @@ then simple QA. Every response explains itself via `X-Route-Tier`,
 `X-Route-Model`, and `X-Route-Reason` headers — reasons never contain
 prompt text.
 
+## Cost accounting
+
+Every request is priced from provider usage × the dated policy pricing
+for its tier and returned in the `X-Cost-Estimate` header (USD). Totals
+per tenant (`X-Tenant-Id` header, default `default`), tier, and model are
+at `GET /usage` (alias `/v1/usage`), including the `pricing_as_of` date
+for each tier so a cost number always says which price list produced it.
+Cached requests cost 0; escalated requests cost the sum of all attempts.
+
 Run the checks CI runs:
 
 ```bash
