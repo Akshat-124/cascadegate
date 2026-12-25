@@ -19,13 +19,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import __version__
 from app.accounting import UsageLedger
+from app.cascade import Cascade
 from app.config import Settings
 from app.errors import http_exception_handler, validation_exception_handler
 from app.http_provider import OpenAICompatibleProvider
 from app.middleware import RequestContextMiddleware
 from app.policy import load_policy
 from app.providers import (
-    CompletionRequest,
     MockProvider,
     Provider,
     ProviderError,
@@ -41,7 +41,6 @@ from app.schemas import (
     Choice,
     Usage,
 )
-from app.verifier import verify_answer
 
 settings = Settings.from_env()
 # Fail fast: an invalid routing policy must stop startup, never route traffic.
@@ -65,6 +64,7 @@ else:
     raise RuntimeError(
         f"Unknown PROVIDER_MODE '{settings.provider_mode}'; expected 'mock' or 'http'"
     )
+cascade = Cascade(providers=providers, policy=policy, ledger=ledger)
 
 app = FastAPI(
     title="CascadeGate",
@@ -131,6 +131,12 @@ def usage_summary(tenant: str | None = None) -> dict:
     return ledger.summary(tenant=tenant)
 
 
+@app.get("/v1/cascade/metrics", tags=["ops"])
+def cascade_metrics() -> dict:
+    """Cascade counters, including the escalation rate metric."""
+    return cascade.metrics.snapshot()
+
+
 @app.post(
     "/v1/chat/completions",
     response_model=ChatCompletionResponse,
@@ -159,14 +165,12 @@ async def create_chat_completion(
     response.headers["X-Route-Reason"] = decision.reason
 
     try:
-        result = await providers[decision.tier].complete(
-            CompletionRequest(
-                model=decision.model,
-                messages=messages,
-                temperature=payload.temperature,
-                max_tokens=payload.max_tokens,
-                request_id=getattr(request.state, "request_id", None),
-            )
+        outcome = await cascade.run(
+            decision=decision,
+            messages=messages,
+            temperature=payload.temperature,
+            max_tokens=payload.max_tokens,
+            request_id=getattr(request.state, "request_id", None),
         )
     except ProviderTimeoutError as exc:
         raise HTTPException(status_code=504, detail=str(exc)) from exc
@@ -175,19 +179,22 @@ async def create_chat_completion(
     except ProviderError as exc:
         # Typed provider failure; clients get the clean message, never a trace.
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    result = outcome.result
 
     tenant = (request.headers.get("X-Tenant-Id") or "default")[:64]
     cost = ledger.record(
         tenant=tenant,
-        tier=decision.tier,
+        tier=outcome.final_tier,
         model=result.model,
-        usage=result.usage,
+        usage=outcome.total_usage,
+        attempt_costs=[attempt.cost_usd for attempt in outcome.attempts],
     )
     response.headers["X-Cost-Estimate"] = format(cost.normalize(), "f")
-    # Deterministic verification (#8); escalation on failure lands in #9.
-    verification = verify_answer(
-        result.text, requires_json=decision.features.requires_json
-    )
+    response.headers["X-Final-Tier"] = outcome.final_tier
+    response.headers["X-Attempts"] = str(len(outcome.attempts))
+    response.headers["X-Escalated"] = "true" if outcome.escalated else "false"
+    response.headers["X-Attempt-Trace"] = outcome.trace
+    verification = outcome.verification
     response.headers["X-Verification"] = "pass" if verification.passed else "fail"
     if verification.failures:
         response.headers["X-Verification-Failures"] = ",".join(verification.failures)
@@ -204,8 +211,8 @@ async def create_chat_completion(
             )
         ],
         usage=Usage(
-            prompt_tokens=result.usage.prompt_tokens,
-            completion_tokens=result.usage.completion_tokens,
-            total_tokens=result.usage.total_tokens,
+            prompt_tokens=outcome.total_usage.prompt_tokens,
+            completion_tokens=outcome.total_usage.completion_tokens,
+            total_tokens=outcome.total_usage.total_tokens,
         ),
     )

@@ -79,6 +79,10 @@ class UsageLedger:
         self._by_tier: dict[str, _Bucket] = defaultdict(_Bucket)
         self._by_model: dict[str, _Bucket] = defaultdict(_Bucket)
 
+    def price(self, tier: str, usage: TokenUsage) -> Decimal:
+        """Cost of one attempt on a tier, from dated policy pricing."""
+        return cost_usd(usage, self._policy.tier(tier).pricing)
+
     def record(
         self,
         *,

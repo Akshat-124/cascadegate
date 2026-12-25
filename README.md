@@ -104,6 +104,16 @@ length bounds, and required format. Every response carries
 `X-Verification: pass|fail` (plus `X-Verification-Failures` with
 machine-readable codes on failure). The cascade escalates on failure.
 
+## Cascade
+
+Try cheap, verify, escalate only when needed: if deterministic
+verification fails (or a provider errors), the request automatically
+moves to the next tier, capped at 3 attempts. Responses carry
+`X-Attempts`, `X-Escalated`, `X-Final-Tier`, and an `X-Attempt-Trace`
+like `cheap:fail(invalid_json)>mid:pass`; cost accounting sums every
+attempt. `GET /v1/cascade/metrics` reports requests, escalations, and
+the escalation rate.
+
 Run the checks CI runs:
 
 ```bash
