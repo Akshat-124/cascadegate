@@ -1,10 +1,10 @@
 """CascadeGate API entrypoint.
 
 OpenAI-compatible `POST /v1/chat/completions` surface with request IDs,
-structured logging, and the standard error envelope. Requests round-trip
-through the deterministic mock provider by default, or the
-OpenAI-compatible HTTP adapter with PROVIDER_MODE=http; the rules router
-(#6) and cascade (#9) take over tier selection in later issues. Mock
+structured logging, and the standard error envelope. The rules router
+(#6) picks a tier per request and explains it in X-Route-* headers;
+requests round-trip through the deterministic mock provider by default,
+or the OpenAI-compatible HTTP adapter with PROVIDER_MODE=http. Mock
 answers are labelled as mock output, never presented as real responses.
 """
 
@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 import uuid
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -32,6 +32,7 @@ from app.providers import (
     ProviderRefusalError,
     ProviderTimeoutError,
 )
+from app.router import RulesRouter
 from app.schemas import (
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -43,15 +44,20 @@ from app.schemas import (
 settings = Settings.from_env()
 # Fail fast: an invalid routing policy must stop startup, never route traffic.
 policy = load_policy(settings.policy_path)
-# PROVIDER_MODE=mock (default) serves deterministically and free;
-# PROVIDER_MODE=http serves through the policy's default tier via the
-# OpenAI-compatible adapter. The router (#6) picks tiers per request later.
+router = RulesRouter(policy)
+# PROVIDER_MODE=mock (default) serves deterministically and free, one mock
+# per tier; PROVIDER_MODE=http serves each tier through its policy endpoint
+# via the OpenAI-compatible adapter.
 if settings.provider_mode == "http":
-    provider: Provider = OpenAICompatibleProvider.from_tier(
-        policy.tier(policy.routing.default_tier)
-    )
+    providers: dict[str, Provider] = {
+        name: OpenAICompatibleProvider.from_tier(tier)
+        for name, tier in policy.tiers.items()
+    }
 elif settings.provider_mode == "mock":
-    provider = MockProvider()
+    providers = {
+        name: MockProvider(name=f"mock-{name}", model=f"mock-{name}")
+        for name in policy.tiers
+    }
 else:
     raise RuntimeError(
         f"Unknown PROVIDER_MODE '{settings.provider_mode}'; expected 'mock' or 'http'"
@@ -120,7 +126,7 @@ def policy_summary() -> dict:
     tags=["chat"],
 )
 async def create_chat_completion(
-    payload: ChatCompletionRequest, request: Request
+    payload: ChatCompletionRequest, request: Request, response: Response
 ) -> ChatCompletionResponse:
     if payload.stream:
         raise HTTPException(
@@ -128,14 +134,24 @@ async def create_chat_completion(
             detail="Streaming is not supported yet; send stream=false.",
         )
 
+    messages = [
+        ProviderMessage(role=message.role, content=message.content)
+        for message in payload.messages
+    ]
+    decision = router.decide(
+        messages, task_hint=request.headers.get("X-Task-Type")
+    )
+    # Every response explains its route in headers; reasons never contain
+    # prompt text.
+    response.headers["X-Route-Tier"] = decision.tier
+    response.headers["X-Route-Model"] = decision.model
+    response.headers["X-Route-Reason"] = decision.reason
+
     try:
-        result = await provider.complete(
+        result = await providers[decision.tier].complete(
             CompletionRequest(
-                model=payload.model,
-                messages=[
-                    ProviderMessage(role=message.role, content=message.content)
-                    for message in payload.messages
-                ],
+                model=decision.model,
+                messages=messages,
                 temperature=payload.temperature,
                 max_tokens=payload.max_tokens,
                 request_id=getattr(request.state, "request_id", None),

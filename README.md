@@ -77,6 +77,16 @@ anything speaking the same API. Endpoint and model come from
 `app/policy.yaml`; the API key comes from the environment variable the
 policy names (`api_key_env`). Switching providers is config only.
 
+## Routing
+
+Every request is classified by the rules router (token length, code/math/
+reasoning signals, JSON requirement, PII/finance/medical/legal risk flags;
+optional `X-Task-Type` hint header) and routed cheap/mid/frontier with a
+fixed precedence: risk first, then hard reasoning, then technical tasks,
+then simple QA. Every response explains itself via `X-Route-Tier`,
+`X-Route-Model`, and `X-Route-Reason` headers — reasons never contain
+prompt text.
+
 Run the checks CI runs:
 
 ```bash

@@ -92,7 +92,7 @@ def test_gateway_round_trip_uses_only_mock_provider() -> None:
     )
     assert response.status_code == 200
     body = response.json()
-    assert body["model"] == "mock-model"
+    assert body["model"] == "mock-cheap"
     assert body["choices"][0]["message"]["content"] == "Mock response to: ping"
     assert body["usage"]["total_tokens"] > 0
     assert response.headers["X-Request-Id"]
