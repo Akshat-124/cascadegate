@@ -96,6 +96,14 @@ at `GET /usage` (alias `/v1/usage`), including the `pricing_as_of` date
 for each tier so a cost number always says which price list produced it.
 Cached requests cost 0; escalated requests cost the sum of all attempts.
 
+## Verification
+
+Cheap answers are checked by deterministic rules, not model
+self-confidence: non-empty, refusal detection, JSON parse + schema match,
+length bounds, and required format. Every response carries
+`X-Verification: pass|fail` (plus `X-Verification-Failures` with
+machine-readable codes on failure). The cascade escalates on failure.
+
 Run the checks CI runs:
 
 ```bash
