@@ -22,7 +22,7 @@ def test_chat_completion_matches_openai_shape() -> None:
     assert body["id"].startswith("chatcmpl-")
     assert body["object"] == "chat.completion"
     # Served by the deterministic mock provider until routing lands (#5/#6).
-    assert body["model"] == "mock-model"
+    assert body["model"] == "mock-cheap"
     assert isinstance(body["created"], int)
     choice = body["choices"][0]
     assert choice["index"] == 0
