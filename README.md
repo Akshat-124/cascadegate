@@ -4,11 +4,14 @@
 that can meet a quality, latency, and cost SLO, and proves the trade-off with
 evals instead of vibes.
 
-> Status: early development. Scaffold and the OpenAI-compatible API surface
-> are in place; routing, verification, and evals land issue by issue. See the
-> [issue tracker](https://github.com/Akshat-124/cascadegate/issues) and the
-> [epic](https://github.com/Akshat-124/cascadegate/issues/20) for the roadmap.
-> No performance or cost results are claimed until the eval harness measures them.
+> Status: v1 feature-complete — routing, cascade escalation, semantic
+> cache, resilience, observability, Helm/k6 deploy assets, and the eval
+> harness are merged (see the
+> [issue tracker](https://github.com/Akshat-124/cascadegate/issues) and
+> [epic](https://github.com/Akshat-124/cascadegate/issues/20)). Default
+> runs use deterministic mock providers; every published number below is
+> labelled with its environment, and synthetic results are never quoted
+> as real model quality or real savings.
 
 ## Why
 
@@ -42,8 +45,9 @@ pip install -e ".[dev]"
 uvicorn app.main:app --reload
 ```
 
-Try the OpenAI-compatible endpoint (served by the deterministic mock
-provider until the HTTP adapter and router land):
+Try the OpenAI-compatible endpoint (deterministic mock providers by
+default — free, no API key; response headers show the route decision,
+verification verdict, attempt trace, and cost estimate):
 
 ```bash
 curl -i http://127.0.0.1:8000/v1/chat/completions \
@@ -54,6 +58,123 @@ curl -i http://127.0.0.1:8000/v1/chat/completions \
 Every response carries an `X-Request-Id` header; errors use the standard
 OpenAI error envelope. Existing OpenAI SDK clients work by changing only
 `base_url` to `http://127.0.0.1:8000/v1`.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Client[OpenAI SDK client] --> GW[CascadeGate API]
+    GW --> RL[Rate + budget limits]
+    RL --> Router[Rules router<br/>risk / complexity / format]
+    Router --> Cache{Semantic cache<br/>safe requests only}
+    Cache -->|hit, cost 0| Client
+    Cache -->|miss| Cascade[Cheap-first cascade]
+    Cascade --> Cheap[Cheap tier]
+    Cheap --> Verify{Deterministic<br/>verifier}
+    Verify -->|pass| Client
+    Verify -->|fail / provider error| Mid[Mid tier]
+    Mid --> Verify2{Verifier}
+    Verify2 -->|pass| Client
+    Verify2 -->|fail| Frontier[Frontier tier]
+    Frontier --> Client
+    GW --> Ledger[Cost ledger<br/>/usage]
+    GW --> Metrics[Prometheus /metrics<br/>OTel traces]
+    Policy[policy.yaml<br/>tiers, dated pricing, SLOs] -.-> Router
+    Policy -.-> Cascade
+```
+
+Each provider sits behind a circuit breaker with jittered retries;
+an open breaker makes the cascade escalate instead of erroring.
+Only verified answers enter the cache, and risk-flagged requests
+bypass it entirely and route straight to frontier.
+
+## Results (measured, labelled)
+
+Baseline comparison on the golden dataset — **synthetic/mock run**:
+seeded synthetic providers with an invented quality model and the
+policy file's dated example pricing. These numbers demonstrate the
+harness; they are **not** real model quality or real cost savings.
+Source: [`evals/results/2026-12-26-synthetic-mock.md`](evals/results/2026-12-26-synthetic-mock.md)
+(dataset `golden-v1`, 204 items, 2026-12-26, seed 42).
+
+| Strategy | Quality pass rate | Cost / 1K requests (USD) | p95 latency (ms) | Escalation rate |
+|---|---|---|---|---|
+| always_cheap | 0.760 | 0.0000 | 187 | 0.000 |
+| always_frontier | 0.936 | 0.1144 | 1718 | 0.000 |
+| rules_router | 0.784 | 0.0081 | 681 | 0.000 |
+| cascade | 0.814 | 0.0123 | 709 | 0.029 |
+
+![Cost/quality Pareto chart (synthetic)](evals/results/pareto-synthetic.svg)
+
+Other measured results, each with its environment:
+
+| Result | Value | Environment / source |
+|---|---|---|
+| Learned router vs rules (held-out quality) | 0.705 vs 0.770 — learned did **not** replace rules | Synthetic outcomes, golden-v1 143/61 split, 2026-12-26 · [`evals/results/learned-router-comparison.md`](evals/results/learned-router-comparison.md) |
+| Cache similarity threshold | 0.90 (precision 0.973, recall 0.716) | Synthetic paraphrases on golden-v1, 2026-12-26 · [`evals/results/cache-threshold-sweep.md`](evals/results/cache-threshold-sweep.md) |
+| Gateway load test | 20 RPS × 30s, p50 2.31 ms, p95 2.81 ms, 0% errors | Local single uvicorn worker, mock providers, 2026-12-26 · [`deploy/k6/results-2026-12-26-local-mock.md`](deploy/k6/results-2026-12-26-local-mock.md) |
+| Test suite | 153 tests, coverage gate ≥80% in CI | Mock providers only; CI never calls paid APIs |
+
+Design targets (≥30% lower cost than always-frontier at ≤2 points
+quality drop, p95 no worse than frontier) remain **targets to
+measure with real providers**, not claims.
+
+## 90-second demo
+
+[`docs/demo-90s.md`](docs/demo-90s.md) is a timed script that runs
+entirely on mock providers (₹0, no API key): simple route → JSON
+verification failure with escalation trace → risk-flagged request
+straight to frontier → usage/metrics → Pareto chart. It shows a
+failure case, not only the happy path. Or just run it:
+
+```bash
+uvicorn app.main:app --port 8000   # terminal 1
+bash scripts/demo.sh               # terminal 2
+```
+
+## Failure modes
+
+| Failure | Behaviour |
+|---|---|
+| Cheap model returns malformed JSON / refusal / empty | Verifier fails it, cascade escalates; trace shows `cheap:fail(invalid_json)>mid:pass` |
+| Provider timeout / 5xx | Jittered retries, then escalation; breaker opens after repeated failures and traffic shifts tier with no user-facing error (chaos-tested) |
+| All tiers error | Clean typed error (504/502/400), never a stack trace |
+| Tenant over rate/budget limit | Clean 429 with reason; cache hits stay free; never a silent downgrade |
+| Redis (cache) unreachable | Cache degrades to in-memory/miss; never a user error |
+| Invalid policy file | Startup fails fast with a clear `PolicyError` |
+| Learned-router artifact missing/corrupt | Falls back to rules router |
+
+## Trade-offs and rejected alternatives
+
+- **Deterministic verifier over LLM-as-judge for escalation:**
+  microsecond, free, reproducible checks (JSON/schema/format/refusal)
+  decide escalation. An LLM judge costs tokens, adds latency, and can
+  be wrong in correlated ways. Cost: semantic wrongness that passes
+  format checks is not caught — the eval harness measures that gap.
+- **Rules router as default, learned router flag-gated:** the learned
+  router was measured on held-out data and lost to rules on quality,
+  so it ships in shadow mode instead of being promoted on hope.
+- **Local hashing embedding for the cache** instead of a hosted
+  embedding API: ₹0, no prompt text leaves the process, deterministic
+  in CI. Cost: weaker semantics than a real embedding model; the
+  threshold sweep quantifies precision/recall for this embedder.
+- **In-memory ledger/metrics by default:** zero-dependency local runs;
+  the ledger interface is the seam for Redis counters when running
+  multiple replicas (per-replica usage is a known limitation today).
+- **No streaming yet:** explicitly rejected with a clear error rather
+  than half-supported; cascade verification needs the full answer.
+
+## Honest limitations
+
+- No live paid-provider run has been measured yet; all quality/cost
+  numbers are synthetic-labelled and pricing is dated example pricing.
+- Usage ledger and cascade metrics are per-process; multi-replica
+  totals need the Redis-backed ledger (not yet built).
+- Helm chart is lint/template-verified; a kind-cluster install has
+  not been run in the build environment.
+- Grafana dashboard is JSON-validated, not imported into a live
+  Grafana in the build environment.
+- Cache embedding is a hashing embedder, not a semantic model.
 
 ## Routing policy
 
@@ -71,8 +192,9 @@ numbers and update `as_of`. Inspect the effective policy at `GET /v1/policy`.
 
 By default the gateway serves through the deterministic mock provider
 (`PROVIDER_MODE=mock`) — free and reproducible. Set `PROVIDER_MODE=http`
-to serve through the policy's default tier using the OpenAI-compatible
-HTTP adapter, which works with OpenAI, Groq, OpenRouter, Ollama, vLLM, or
+to serve each tier through its policy endpoint using the
+OpenAI-compatible HTTP adapter, which works with OpenAI, Groq,
+OpenRouter, Ollama, vLLM, or
 anything speaking the same API. Endpoint and model come from
 `app/policy.yaml`; the API key comes from the environment variable the
 policy names (`api_key_env`). Switching providers is config only.
@@ -266,7 +388,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Roadmap
 
-Tracked in GitHub issues: OpenAI-compatible API → routing policy → provider
-adapters → rules router → cost accounting → verifier → cascade escalation →
-golden-dataset evals → semantic cache → resilience → learned router →
-observability → Helm/k6 → demo. MCP tools are a later backlog item.
+v1 scope (issues #1–#18) is merged: OpenAI-compatible API → routing
+policy → provider adapters → rules router → cost accounting → verifier
+→ cascade escalation → golden-dataset evals → semantic cache →
+resilience → learned router → observability → Helm/k6 → docs/demo.
+Remaining backlog: MCP tools (`estimate_cost`, `explain_route`,
+`get_usage`) so agents can check cost and routing before spending
+tokens, plus real-provider eval runs to replace synthetic numbers.
