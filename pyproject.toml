@@ -24,6 +24,7 @@ dev = [
     "ruff>=0.8",
     "matplotlib>=3.8",
     "fakeredis>=2.20",
+    "scikit-learn>=1.5",
 ]
 
 [tool.setuptools.packages.find]

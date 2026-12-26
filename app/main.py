@@ -24,6 +24,7 @@ from app.cascade import Cascade
 from app.config import Settings
 from app.errors import http_exception_handler, validation_exception_handler
 from app.http_provider import OpenAICompatibleProvider
+from app.learned_router import LearnedRouter, LearnedRouterError
 from app.middleware import RequestContextMiddleware
 from app.policy import load_policy
 from app.providers import (
@@ -49,6 +50,25 @@ settings = Settings.from_env()
 # Fail fast: an invalid routing policy must stop startup, never route traffic.
 policy = load_policy(settings.policy_path)
 router = RulesRouter(policy)
+# Learned router (#15) behind a feature flag: ROUTER_MODE=rules
+# (default) | learned | shadow. Shadow keeps rules decisions and only
+# records what the learned router would have chosen. Artifact load
+# failure falls back to rules, never to a broken gateway.
+learned_router: LearnedRouter | None = None
+router_mode = settings.router_mode
+if router_mode in {"learned", "shadow"}:
+    try:
+        learned_router = LearnedRouter.from_path(
+            settings.learned_router_path, policy
+        )
+    except LearnedRouterError:
+        learned_router = None
+        router_mode = "rules"
+elif router_mode != "rules":
+    raise RuntimeError(
+        f"Unknown ROUTER_MODE '{router_mode}'; expected 'rules', 'learned', or 'shadow'"
+    )
+shadow_metrics = {"total": 0, "agree": 0}
 ledger = UsageLedger(policy)
 # PROVIDER_MODE=mock (default) serves deterministically and free, one mock
 # per tier; PROVIDER_MODE=http serves each tier through its policy endpoint
@@ -181,6 +201,21 @@ def cache_metrics() -> dict:
     return cache.metrics.snapshot()
 
 
+@app.get("/v1/router/metrics", tags=["ops"])
+def router_metrics() -> dict:
+    """Active router mode and shadow agreement with the learned router."""
+    total = shadow_metrics["total"]
+    return {
+        "mode": router_mode,
+        "learned_router_version": (
+            learned_router.version if learned_router else None
+        ),
+        "shadow_total": total,
+        "shadow_agree": shadow_metrics["agree"],
+        "shadow_agreement_rate": shadow_metrics["agree"] / total if total else 0.0,
+    }
+
+
 @app.get("/v1/resilience/metrics", tags=["ops"])
 def resilience_metrics() -> dict:
     """Circuit breaker states, retry counts, and rate-limit rejections."""
@@ -215,9 +250,18 @@ async def create_chat_completion(
         ProviderMessage(role=message.role, content=message.content)
         for message in payload.messages
     ]
-    decision = router.decide(
-        messages, task_hint=request.headers.get("X-Task-Type")
-    )
+    task_hint = request.headers.get("X-Task-Type")
+    if router_mode == "learned" and learned_router is not None:
+        decision = learned_router.decide(messages, task_hint=task_hint)
+    else:
+        decision = router.decide(messages, task_hint=task_hint)
+        if router_mode == "shadow" and learned_router is not None:
+            shadow = learned_router.decide(messages, task_hint=task_hint)
+            shadow_metrics["total"] += 1
+            if shadow.tier == decision.tier:
+                shadow_metrics["agree"] += 1
+            response.headers["X-Shadow-Route-Tier"] = shadow.tier
+    response.headers["X-Router-Mode"] = router_mode
     # Every response explains its route in headers; reasons never contain
     # prompt text.
     response.headers["X-Route-Tier"] = decision.tier

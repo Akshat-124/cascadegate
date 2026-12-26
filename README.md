@@ -114,6 +114,25 @@ like `cheap:fail(invalid_json)>mid:pass`; cost accounting sums every
 attempt. `GET /v1/cascade/metrics` reports requests, escalations, and
 the escalation rate.
 
+## Learned router (experimental, flag-gated)
+
+A TF-IDF + logistic-regression router trained on eval outcomes
+(label = cheapest tier that passed) ships behind a feature flag:
+`ROUTER_MODE=rules` (default), `learned`, or `shadow` (rules decide,
+learned prediction recorded in `X-Shadow-Route-Tier` and agreement
+metrics at `GET /v1/router/metrics`). Training is offline
+(`python -m evals.train_router`, scikit-learn); serving is pure
+Python from the versioned artifact in `evals/artifacts/`, with the
+same risk guardrail as rules (risk-flagged → frontier) and fallback
+to rules if the artifact fails to load.
+
+On held-out golden-dataset prompts with synthetic outcomes, the
+learned router was cheaper but lower quality than rules, so it did
+**not** replace the default — see
+`evals/results/learned-router-comparison.md` (labelled synthetic;
+the learned router learned the synthetic quality model, not real
+model behaviour).
+
 ## Semantic cache
 
 Similar, non-sensitive requests can be served from a semantic cache
