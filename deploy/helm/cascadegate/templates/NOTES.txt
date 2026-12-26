@@ -1,0 +1,10 @@
+CascadeGate is installed (provider mode: {{ .Values.config.providerMode }}).
+
+Port-forward and try it:
+  kubectl port-forward svc/{{ include "cascadegate.fullname" . }} 8000:80
+  curl http://localhost:8000/healthz
+  curl http://localhost:8000/metrics | head
+
+Mock mode is deterministic and free. For real providers set
+config.providerMode=http and existingSecret to a Secret holding the
+provider keys named in policy.yaml.

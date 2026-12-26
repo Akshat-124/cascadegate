@@ -1,0 +1,6 @@
+apiVersion: v2
+name: cascadegate
+description: SLO-aware LLM routing gateway — cheap-first cascade, deterministic verification, semantic cache.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

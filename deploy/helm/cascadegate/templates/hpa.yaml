@@ -1,0 +1,39 @@
+{{- if .Values.autoscaling.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "cascadegate.fullname" . }}
+  labels:
+    {{- include "cascadegate.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "cascadegate.fullname" . }}
+  minReplicas: {{ .Values.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.autoscaling.targetMemoryUtilizationPercentage }}
+    {{- if .Values.autoscaling.requestRate.enabled }}
+    # Requires prometheus-adapter (or similar) exposing this metric
+    # from the gateway's /metrics endpoint.
+    - type: Pods
+      pods:
+        metric:
+          name: cascadegate_requests_per_second
+        target:
+          type: AverageValue
+          averageValue: {{ .Values.autoscaling.requestRate.targetRequestsPerSecondPerPod }}
+    {{- end }}
+{{- end }}
