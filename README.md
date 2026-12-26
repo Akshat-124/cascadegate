@@ -114,6 +114,18 @@ like `cheap:fail(invalid_json)>mid:pass`; cost accounting sums every
 attempt. `GET /v1/cascade/metrics` reports requests, escalations, and
 the escalation rate.
 
+## Evals
+
+Quality and cost claims are measured, not vibes: a versioned golden
+dataset (`evals/dataset.jsonl`, 204 original items across simple QA,
+summarization, JSON extraction, coding, math/reasoning, and support
+replies, balanced by difficulty) with machine-checkable expectations
+and rubrics, schema-validated in CI. See
+[evals/README.md](evals/README.md) for how items were created and
+labelled. No results are claimed until the runner (#12) measures them
+with dataset version, size, and date attached; mock/synthetic runs
+are labelled synthetic.
+
 ## Testing and the eval gate
 
 CI proves behaviour without spending API money: unit tests, end-to-end
