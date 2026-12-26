@@ -114,6 +114,28 @@ like `cheap:fail(invalid_json)>mid:pass`; cost accounting sums every
 attempt. `GET /v1/cascade/metrics` reports requests, escalations, and
 the escalation rate.
 
+## Semantic cache
+
+Similar, non-sensitive requests can be served from a semantic cache
+(local deterministic hashing embedding, cosine similarity, per-task
+TTL, tenant isolation; in-memory by default, Redis with
+`CACHE_BACKEND=redis`). Responses carry `X-Cache: hit|miss|bypass`;
+hits cost 0 and skip the cascade. `GET /v1/cache/metrics` reports the
+hit rate. The similarity threshold in `app/policy.yaml` was chosen by
+a sweep on golden-dataset prompts (`evals/cache_sweep.py`, results in
+`evals/results/cache-threshold-sweep.md`), not guessed.
+
+**Cache-poisoning risk and mitigations.** A wrong hit serves one
+question's answer to a different question, and a cached bad answer
+repeats its mistake for every similar request until TTL expiry.
+Mitigations: risk-flagged (PII/finance/medical/legal) and
+personalized/time-sensitive requests are never cached or served from
+cache; only deterministically verified answers are stored; entries
+are isolated per tenant; raw prompts are not stored (embedding +
+answer + metadata only); the threshold is precision-first from the
+sweep; per-task TTLs bound how long any entry can live; cache store
+failures degrade to misses, never errors.
+
 ## Evals
 
 Quality and cost claims are measured, not vibes: a versioned golden

@@ -19,6 +19,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import __version__
 from app.accounting import UsageLedger
+from app.cache import InMemoryCacheStore, RedisCacheStore, SemanticCache
 from app.cascade import Cascade
 from app.config import Settings
 from app.errors import http_exception_handler, validation_exception_handler
@@ -32,6 +33,7 @@ from app.providers import (
     ProviderMessage,
     ProviderRefusalError,
     ProviderTimeoutError,
+    TokenUsage,
 )
 from app.router import RulesRouter
 from app.schemas import (
@@ -65,6 +67,21 @@ else:
         f"Unknown PROVIDER_MODE '{settings.provider_mode}'; expected 'mock' or 'http'"
     )
 cascade = Cascade(providers=providers, policy=policy, ledger=ledger)
+# Semantic cache (#13): in-memory by default, Redis with
+# CACHE_BACKEND=redis (docker-compose). Redis unreachable at startup
+# degrades to in-memory; cache failures never become user errors.
+if settings.cache_backend == "redis":
+    try:
+        cache_store = RedisCacheStore.from_url(settings.redis_url)
+    except Exception:
+        cache_store = InMemoryCacheStore()
+elif settings.cache_backend == "memory":
+    cache_store = InMemoryCacheStore()
+else:
+    raise RuntimeError(
+        f"Unknown CACHE_BACKEND '{settings.cache_backend}'; expected 'memory' or 'redis'"
+    )
+cache = SemanticCache(policy.cache, store=cache_store)
 
 app = FastAPI(
     title="CascadeGate",
@@ -137,6 +154,12 @@ def cascade_metrics() -> dict:
     return cascade.metrics.snapshot()
 
 
+@app.get("/v1/cache/metrics", tags=["ops"])
+def cache_metrics() -> dict:
+    """Semantic cache counters, including the hit-rate metric."""
+    return cache.metrics.snapshot()
+
+
 @app.post(
     "/v1/chat/completions",
     response_model=ChatCompletionResponse,
@@ -164,6 +187,47 @@ async def create_chat_completion(
     response.headers["X-Route-Model"] = decision.model
     response.headers["X-Route-Reason"] = decision.reason
 
+    tenant = (request.headers.get("X-Tenant-Id") or "default")[:64]
+    prompt_text = next(
+        (m.content for m in reversed(messages) if m.role == "user"), ""
+    )
+    # Semantic cache (#13): risk-flagged/personalized/time-sensitive
+    # requests bypass entirely; hits cost 0 and skip the cascade.
+    cached = cache.lookup(
+        tenant=tenant, prompt=prompt_text, features=decision.features
+    )
+    if cached is not None:
+        ledger.record(
+            tenant=tenant,
+            tier=cached.tier,
+            model=cached.model,
+            usage=TokenUsage(0, 0),
+            cached=True,
+        )
+        response.headers["X-Cache"] = "hit"
+        response.headers["X-Cost-Estimate"] = "0"
+        response.headers["X-Final-Tier"] = cached.tier
+        response.headers["X-Attempts"] = "0"
+        response.headers["X-Escalated"] = "false"
+        response.headers["X-Attempt-Trace"] = "cache:hit"
+        response.headers["X-Verification"] = "pass"
+        return ChatCompletionResponse(
+            id=f"chatcmpl-{uuid.uuid4().hex}",
+            created=int(time.time()),
+            model=cached.model,
+            choices=[
+                Choice(
+                    index=0,
+                    message=ChatMessage(role="assistant", content=cached.answer),
+                    finish_reason="stop",
+                )
+            ],
+            usage=Usage(prompt_tokens=0, completion_tokens=0, total_tokens=0),
+        )
+    response.headers["X-Cache"] = (
+        "miss" if cache.cacheable(prompt_text, decision.features) else "bypass"
+    )
+
     try:
         outcome = await cascade.run(
             decision=decision,
@@ -181,7 +245,17 @@ async def create_chat_completion(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     result = outcome.result
 
-    tenant = (request.headers.get("X-Tenant-Id") or "default")[:64]
+    # Only verified answers enter the cache: a bad cheap answer must
+    # never poison later requests.
+    if outcome.verification.passed:
+        cache.store(
+            tenant=tenant,
+            prompt=prompt_text,
+            features=decision.features,
+            answer=result.text,
+            model=result.model,
+            tier=outcome.final_tier,
+        )
     cost = ledger.record(
         tenant=tenant,
         tier=outcome.final_tier,

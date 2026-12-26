@@ -17,6 +17,7 @@ class Settings:
     redis_url: str = "redis://localhost:6379/0"
     policy_path: str | None = None
     provider_mode: str = "mock"
+    cache_backend: str = "memory"
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -26,4 +27,5 @@ class Settings:
             redis_url=os.environ.get("REDIS_URL", cls.redis_url),
             policy_path=os.environ.get("POLICY_PATH") or None,
             provider_mode=os.environ.get("PROVIDER_MODE", cls.provider_mode).lower(),
+            cache_backend=os.environ.get("CACHE_BACKEND", cls.cache_backend).lower(),
         )
