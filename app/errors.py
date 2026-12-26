@@ -14,9 +14,11 @@ def error_response(
     error_type: str,
     param: str | None = None,
     code: str | None = None,
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     return JSONResponse(
         status_code=status_code,
+        headers=headers,
         content={
             "error": {
                 "message": message,
@@ -53,4 +55,5 @@ async def http_exception_handler(
         message=str(exc.detail),
         error_type=error_type,
         code=None,
+        headers=getattr(exc, "headers", None),
     )

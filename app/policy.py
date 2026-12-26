@@ -91,6 +91,14 @@ class CacheConfig(BaseModel):
     no_cache_risk_flags: list[RiskFlag] = Field(default_factory=list)
 
 
+class ResilienceConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    breaker_failure_threshold: int = Field(default=3, ge=1)
+    breaker_reset_timeout_seconds: float = Field(default=30.0, gt=0)
+    max_retries: int = Field(default=2, ge=0, le=5)
+
+
 class Policy(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -100,6 +108,7 @@ class Policy(BaseModel):
     slo: SloConfig
     tenants: dict[str, TenantConfig] = Field(default_factory=dict)
     cache: CacheConfig = Field(default_factory=CacheConfig)
+    resilience: ResilienceConfig = Field(default_factory=ResilienceConfig)
 
     @model_validator(mode="after")
     def check_tier_references(self) -> Policy:

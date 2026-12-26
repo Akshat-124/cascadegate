@@ -136,6 +136,18 @@ answer + metadata only); the threshold is precision-first from the
 sweep; per-task TTLs bound how long any entry can live; cache store
 failures degrade to misses, never errors.
 
+## Resilience
+
+Providers go down; the gateway makes that boring. Each provider sits
+behind a circuit breaker (closed → open → half-open, thresholds in
+`app/policy.yaml`): while open, requests fail fast and the cascade
+escalates to the next tier. Transient failures (timeouts, 5xx) retry
+with jittered backoff; refusals and 4xx are never retried.
+Per-tenant rate limits and monthly budget limits from policy return
+clean 429s — a tenant over budget gets a clear error, never a silent
+downgrade (cache hits stay free). Breaker states, retry counts, and
+rate-limit rejections are at `GET /v1/resilience/metrics`.
+
 ## Evals
 
 Quality and cost claims are measured, not vibes: a versioned golden

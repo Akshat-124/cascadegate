@@ -78,3 +78,8 @@ cache:
   # prompts (evals/results/cache-threshold-sweep.md), not guessed.
   similarity_threshold: 0.90
   no_cache_risk_flags: [pii, finance, medical, legal, personalized, time_sensitive]
+
+resilience:
+  breaker_failure_threshold: 3
+  breaker_reset_timeout_seconds: 30
+  max_retries: 2
