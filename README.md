@@ -113,7 +113,7 @@ Other measured results, each with its environment:
 | Learned router vs rules (held-out quality) | 0.705 vs 0.770 — learned did **not** replace rules | Synthetic outcomes, golden-v1 143/61 split, 2026-12-26 · [`evals/results/learned-router-comparison.md`](evals/results/learned-router-comparison.md) |
 | Cache similarity threshold | 0.90 (precision 0.973, recall 0.716) | Synthetic paraphrases on golden-v1, 2026-12-26 · [`evals/results/cache-threshold-sweep.md`](evals/results/cache-threshold-sweep.md) |
 | Gateway load test | 20 RPS × 30s, p50 2.31 ms, p95 2.81 ms, 0% errors | Local single uvicorn worker, mock providers, 2026-12-26 · [`deploy/k6/results-2026-12-26-local-mock.md`](deploy/k6/results-2026-12-26-local-mock.md) |
-| Test suite | 153 tests, coverage gate ≥80% in CI | Mock providers only; CI never calls paid APIs |
+| Test suite | 159 tests, coverage gate ≥80% in CI | Mock providers only; CI never calls paid APIs |
 
 Design targets (≥30% lower cost than always-frontier at ≤2 points
 quality drop, p95 no worse than frontier) remain **targets to
@@ -386,12 +386,45 @@ One issue = one branch = one PR. Conventional commits. Every PR links its
 issue (`Closes #N`), explains what changed, and shows how it was tested.
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## MCP server
+
+Agents can check cost and routing before spending tokens. CascadeGate
+exposes three **read-only** MCP tools over stdio —
+`estimate_cost`, `explain_route`, and `get_usage` — wrapping the same
+router, policy, cache rules, and ledger as the HTTP API:
+
+```bash
+python -m app.mcp_server          # or: cascadegate-mcp
+# Match a running gateway's /usage numbers exactly:
+CASCADEGATE_URL=http://localhost:8000 python -m app.mcp_server
+```
+
+Example MCP client config:
+
+```json
+{
+  "mcpServers": {
+    "cascadegate": {
+      "command": "python",
+      "args": ["-m", "app.mcp_server"],
+      "env": {"CASCADEGATE_URL": "http://localhost:8000"}
+    }
+  }
+}
+```
+
+Tools never call a provider and never read or write the cache, so
+they cannot bypass tenant budget or no-cache rules: an over-budget
+tenant gets `allowed: false` from `estimate_cost`, and
+risk-flagged/personalized prompts report `cache: "bypass"` exactly
+like the HTTP gateway.
+
 ## Roadmap
 
 v1 scope (issues #1–#18) is merged: OpenAI-compatible API → routing
 policy → provider adapters → rules router → cost accounting → verifier
 → cascade escalation → golden-dataset evals → semantic cache →
 resilience → learned router → observability → Helm/k6 → docs/demo.
-Remaining backlog: MCP tools (`estimate_cost`, `explain_route`,
-`get_usage`) so agents can check cost and routing before spending
-tokens, plus real-provider eval runs to replace synthetic numbers.
+MCP tools (`estimate_cost`, `explain_route`, `get_usage`) shipped as
+the backlog item. Next: real-provider eval runs to replace synthetic
+numbers with measured ones.
