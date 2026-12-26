@@ -1,0 +1,78 @@
+# CascadeGate Helm values. No secrets in this file: provider keys come
+# from an existing Kubernetes Secret (see existingSecret below).
+
+replicaCount: 2
+
+image:
+  repository: cascadegate
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8000
+
+config:
+  # mock (deterministic, free) or http (real providers from policy)
+  providerMode: mock
+  # memory or redis (redis.enabled below, or external Redis via redisUrl)
+  cacheBackend: memory
+  redisUrl: redis://localhost:6379/0
+  routerMode: rules
+  environment: production
+  otelTracesExporter: ""
+
+# Name of an existing Secret holding provider API keys as env vars
+# (e.g. OPENAI_API_KEY, OPENROUTER_API_KEY — the names policy.yaml
+# references). Create it yourself; never commit key values:
+#   kubectl create secret generic cascadegate-keys \
+#     --from-literal=OPENAI_API_KEY=... 
+existingSecret: ""
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+  # Request-rate scaling needs a custom-metrics adapter (e.g.
+  # prometheus-adapter exposing cascadegate_requests_per_second from
+  # /metrics). Enable only when that adapter is installed.
+  requestRate:
+    enabled: false
+    targetRequestsPerSecondPerPod: 50
+
+# Optional in-chart Redis for the semantic cache. For production,
+# prefer a managed/external Redis and set config.redisUrl instead.
+redis:
+  enabled: false
+  image: redis:7-alpine
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL

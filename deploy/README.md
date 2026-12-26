@@ -18,4 +18,11 @@ scrape_configs:
       - targets: ["localhost:8000"]
 ```
 
-Later issues add the Helm chart, HPA, and k6 load test (issue #17).
+## Helm + k6 (#17)
+
+- `helm/cascadegate/` — chart with probes, resource limits, HPA
+  (CPU/memory; request-rate behind a flag), policy ConfigMap, and
+  provider keys via `existingSecret` only.
+- `k6/load-test.js` — constant-arrival-rate load test against mock
+  providers; recorded local results in
+  `k6/results-2026-12-26-local-mock.md` (environment-labelled).

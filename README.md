@@ -187,6 +187,32 @@ prompt text. Export is opt-in: `OTEL_TRACES_EXPORTER=console` prints
 spans to stdout; install an OTLP exporter package to ship traces to a
 collector in production.
 
+## Deploy (Helm + k6)
+
+A Helm chart lives at `deploy/helm/cascadegate`: resource
+requests/limits, liveness/readiness probes on `/healthz`, policy via
+ConfigMap, provider keys only from an existing Secret
+(`existingSecret` — never plaintext in values), optional in-chart
+Redis, and an HPA (CPU/memory by default; request-rate metric behind
+a flag for clusters with a custom-metrics adapter).
+
+```bash
+docker build -t cascadegate:0.1.0 .
+helm install cascadegate deploy/helm/cascadegate
+kubectl port-forward svc/cascadegate-cascadegate 8000:80
+```
+
+Load test with k6 against mock providers (free, deterministic):
+
+```bash
+BASE_URL=http://localhost:8000 RPS=20 DURATION=30s k6 run deploy/k6/load-test.js
+```
+
+Recorded local mock results (20 RPS, 30s, p95 2.81 ms, 0% errors,
+labelled with environment) are in
+`deploy/k6/results-2026-12-26-local-mock.md` — gateway overhead only,
+not production capacity.
+
 ## Evals
 
 Quality and cost claims are measured, not vibes: a versioned golden
@@ -228,7 +254,7 @@ python -m evals.gate
 app/        FastAPI service (API, router, verifier, providers, cache)
 tests/      Unit and integration tests (mock providers; CI never calls paid APIs)
 evals/      Golden dataset and baseline comparison harness
-deploy/     Deployment assets (Compose today; Helm later)
+deploy/     Helm chart, k6 load test, Grafana dashboard, Prometheus alerts
 .github/    CI workflows and PR template
 ```
 
