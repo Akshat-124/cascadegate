@@ -18,6 +18,8 @@ class Settings:
     policy_path: str | None = None
     provider_mode: str = "mock"
     cache_backend: str = "memory"
+    router_mode: str = "rules"
+    learned_router_path: str | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -28,4 +30,6 @@ class Settings:
             policy_path=os.environ.get("POLICY_PATH") or None,
             provider_mode=os.environ.get("PROVIDER_MODE", cls.provider_mode).lower(),
             cache_backend=os.environ.get("CACHE_BACKEND", cls.cache_backend).lower(),
+            router_mode=os.environ.get("ROUTER_MODE", cls.router_mode).lower(),
+            learned_router_path=os.environ.get("LEARNED_ROUTER_PATH") or None,
         )
