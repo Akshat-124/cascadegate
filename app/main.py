@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from decimal import Decimal
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -26,6 +27,7 @@ from app.errors import http_exception_handler, validation_exception_handler
 from app.http_provider import OpenAICompatibleProvider
 from app.learned_router import LearnedRouter, LearnedRouterError
 from app.middleware import RequestContextMiddleware
+from app.observability import CONTENT_TYPE_LATEST, get_tracer, metrics, setup_tracing
 from app.policy import load_policy
 from app.providers import (
     MockProvider,
@@ -47,6 +49,8 @@ from app.schemas import (
 )
 
 settings = Settings.from_env()
+setup_tracing(settings.app_name)
+
 # Fail fast: an invalid routing policy must stop startup, never route traffic.
 policy = load_policy(settings.policy_path)
 router = RulesRouter(policy)
@@ -232,6 +236,15 @@ def resilience_metrics() -> dict:
     }
 
 
+@app.get("/metrics", tags=["ops"], include_in_schema=False)
+def prometheus_metrics() -> Response:
+    """Prometheus exposition. No prompt text, no tenant labels (#16)."""
+    metrics.set_breaker_states(
+        {tier: breaker.state for tier, breaker in breakers.items()}
+    )
+    return Response(content=metrics.render(), media_type=CONTENT_TYPE_LATEST)
+
+
 @app.post(
     "/v1/chat/completions",
     response_model=ChatCompletionResponse,
@@ -245,6 +258,9 @@ async def create_chat_completion(
             status_code=400,
             detail="Streaming is not supported yet; send stream=false.",
         )
+    started_at = time.perf_counter()
+    root_ctx = get_tracer().start_as_current_span("chat_completion")
+    root_span = root_ctx.__enter__()
 
     messages = [
         ProviderMessage(role=message.role, content=message.content)
@@ -267,6 +283,9 @@ async def create_chat_completion(
     response.headers["X-Route-Tier"] = decision.tier
     response.headers["X-Route-Model"] = decision.model
     response.headers["X-Route-Reason"] = decision.reason
+    root_span.set_attribute("cascadegate.route_tier", decision.tier)
+    root_span.set_attribute("cascadegate.router_mode", router_mode)
+    root_span.set_attribute("cascadegate.task_type", decision.features.task_type)
 
     tenant = (request.headers.get("X-Tenant-Id") or "default")[:64]
     tenant_config = policy.tenant(tenant)
@@ -275,6 +294,8 @@ async def create_chat_completion(
             tenant, tenant_config.requests_per_minute
         )
         if not allowed:
+            metrics.record_rejection("rate_limit")
+            root_ctx.__exit__(None, None, None)
             raise HTTPException(
                 status_code=429,
                 detail=(
@@ -307,6 +328,22 @@ async def create_chat_completion(
         response.headers["X-Escalated"] = "false"
         response.headers["X-Attempt-Trace"] = "cache:hit"
         response.headers["X-Verification"] = "pass"
+        metrics.record_chat(
+            route_tier=decision.tier,
+            final_tier=cached.tier,
+            cache="hit",
+            verification="pass",
+            status=200,
+            latency_seconds=time.perf_counter() - started_at,
+            cost_usd=Decimal(0),
+            prompt_tokens=0,
+            completion_tokens=0,
+            escalated=False,
+            attempts=[],
+            failure_codes=[],
+        )
+        root_span.set_attribute("cascadegate.cache", "hit")
+        root_ctx.__exit__(None, None, None)
         return ChatCompletionResponse(
             id=f"chatcmpl-{uuid.uuid4().hex}",
             created=int(time.time()),
@@ -329,6 +366,8 @@ async def create_chat_completion(
     if tenant_config is not None:
         spent = ledger.tenant_cost(tenant)
         if spent >= tenant_config.monthly_budget_usd:
+            metrics.record_rejection("budget")
+            root_ctx.__exit__(None, None, None)
             raise HTTPException(
                 status_code=429,
                 detail=(
@@ -346,13 +385,31 @@ async def create_chat_completion(
             max_tokens=payload.max_tokens,
             request_id=getattr(request.state, "request_id", None),
         )
-    except ProviderTimeoutError as exc:
-        raise HTTPException(status_code=504, detail=str(exc)) from exc
-    except ProviderRefusalError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ProviderError as exc:
+        status_code = (
+            504
+            if isinstance(exc, ProviderTimeoutError)
+            else 400
+            if isinstance(exc, ProviderRefusalError)
+            else 502
+        )
+        metrics.record_chat(
+            route_tier=decision.tier,
+            final_tier="none",
+            cache=response.headers.get("X-Cache", "bypass"),
+            verification="none",
+            status=status_code,
+            latency_seconds=time.perf_counter() - started_at,
+            cost_usd=Decimal(0),
+            prompt_tokens=0,
+            completion_tokens=0,
+            escalated=False,
+            attempts=[],
+            failure_codes=[type(exc).__name__],
+        )
+        root_ctx.__exit__(None, None, None)
         # Typed provider failure; clients get the clean message, never a trace.
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
     result = outcome.result
 
     # Only verified answers enter the cache: a bad cheap answer must
@@ -382,6 +439,25 @@ async def create_chat_completion(
     response.headers["X-Verification"] = "pass" if verification.passed else "fail"
     if verification.failures:
         response.headers["X-Verification-Failures"] = ",".join(verification.failures)
+    metrics.record_chat(
+        route_tier=decision.tier,
+        final_tier=outcome.final_tier,
+        cache=response.headers.get("X-Cache", "bypass"),
+        verification="pass" if verification.passed else "fail",
+        status=200,
+        latency_seconds=time.perf_counter() - started_at,
+        cost_usd=cost,
+        prompt_tokens=outcome.total_usage.prompt_tokens,
+        completion_tokens=outcome.total_usage.completion_tokens,
+        escalated=outcome.escalated,
+        attempts=[(a.tier, a.verdict) for a in outcome.attempts],
+        failure_codes=list(verification.failures),
+    )
+    root_span.set_attribute("cascadegate.final_tier", outcome.final_tier)
+    root_span.set_attribute("cascadegate.escalated", outcome.escalated)
+    root_span.set_attribute("cascadegate.attempts", len(outcome.attempts))
+    root_span.set_attribute("cascadegate.cost_usd", float(cost))
+    root_ctx.__exit__(None, None, None)
 
     return ChatCompletionResponse(
         id=f"chatcmpl-{uuid.uuid4().hex}",

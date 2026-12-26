@@ -1,0 +1,50 @@
+# CascadeGate alert rule examples (#16). Tune thresholds to your SLOs;
+# these are starting points, not production-tuned values.
+groups:
+  - name: cascadegate
+    rules:
+      # Error-budget burn: 5xx share above 2% for 10m (fast burn).
+      - alert: CascadeGateHighErrorRate
+        expr: |
+          sum(rate(cascadegate_requests_total{status=~"5.."}[10m]))
+          / clamp_min(sum(rate(cascadegate_requests_total[10m])), 0.001) > 0.02
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: CascadeGate 5xx rate above 2% for 10 minutes
+      # Slow burn: 5xx share above 0.5% for 1h.
+      - alert: CascadeGateErrorBudgetSlowBurn
+        expr: |
+          sum(rate(cascadegate_requests_total{status=~"5.."}[1h]))
+          / clamp_min(sum(rate(cascadegate_requests_total[1h])), 0.001) > 0.005
+        for: 1h
+        labels:
+          severity: ticket
+        annotations:
+          summary: CascadeGate error budget burning slowly (5xx above 0.5% for 1h)
+      - alert: CascadeGateCircuitBreakerOpen
+        expr: cascadegate_circuit_breaker_state == 2
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: A provider circuit breaker is open; traffic is escalating
+      - alert: CascadeGateEscalationSpike
+        expr: |
+          rate(cascadegate_escalations_total[15m])
+          / clamp_min(rate(cascadegate_requests_total[15m]), 0.001) > 0.5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Over half of requests are escalating; cheap tier may be degraded
+      - alert: CascadeGateLatencyP95High
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(cascadegate_request_latency_seconds_bucket[10m]))) > 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: CascadeGate p95 latency above 5s for 10 minutes
