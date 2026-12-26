@@ -82,6 +82,12 @@ class CacheConfig(BaseModel):
 
     enabled: bool = True
     ttl_seconds: int = Field(default=3600, gt=0)
+    # Per-task TTL overrides (seconds); tasks not listed use ttl_seconds.
+    per_task_ttl_seconds: dict[str, int] = Field(default_factory=dict)
+    # Cosine similarity at/above which a cached answer may serve a new
+    # prompt. Chosen by evals/cache_sweep.py, not guessed (see
+    # evals/results/cache-threshold-sweep.md).
+    similarity_threshold: float = Field(default=0.90, ge=0.0, le=1.0)
     no_cache_risk_flags: list[RiskFlag] = Field(default_factory=list)
 
 

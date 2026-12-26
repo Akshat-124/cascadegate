@@ -68,4 +68,13 @@ tenants:
 cache:
   enabled: true
   ttl_seconds: 3600
+  per_task_ttl_seconds:
+    qa: 3600
+    json: 600
+    code: 1800
+    math: 3600
+    reasoning: 900
+  # Chosen by the threshold sweep in evals/cache_sweep.py on golden-v1
+  # prompts (evals/results/cache-threshold-sweep.md), not guessed.
+  similarity_threshold: 0.90
   no_cache_risk_flags: [pii, finance, medical, legal, personalized, time_sensitive]
