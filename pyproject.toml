@@ -19,6 +19,9 @@ dependencies = [
     "prometheus-client>=0.21",
 ]
 
+[project.scripts]
+cascadegate-mcp = "app.mcp_server:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8.3",
