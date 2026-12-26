@@ -114,11 +114,24 @@ like `cheap:fail(invalid_json)>mid:pass`; cost accounting sums every
 attempt. `GET /v1/cascade/metrics` reports requests, escalations, and
 the escalation rate.
 
+## Testing and the eval gate
+
+CI proves behaviour without spending API money: unit tests, end-to-end
+integration scenarios through the HTTP API against scripted mock
+providers (happy path, escalation, provider failure, risk routing —
+zero external calls), and a deterministic eval gate
+(`python -m evals.gate`) with fixed routing/verifier/cascade
+expectations that fails the build on regression. Coverage of `app` +
+`evals` is measured on every pytest run and the build fails below 80%;
+see [docs/ci-coverage-artifact.md](docs/ci-coverage-artifact.md) for
+the one workflow step that publishes the report as a CI artifact.
+
 Run the checks CI runs:
 
 ```bash
 ruff check .
 pytest -q
+python -m evals.gate
 ```
 
 ## Repository layout
