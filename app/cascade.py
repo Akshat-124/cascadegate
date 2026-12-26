@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from app.accounting import UsageLedger
+from app.observability import get_tracer
 from app.policy import Policy
 from app.providers import (
     CompletionRequest,
@@ -125,19 +126,27 @@ class Cascade:
         total_usage = TokenUsage(0, 0)
         last_error: ProviderError | None = None
 
+        tracer = get_tracer()
         for tier in self._tier_path(decision.tier):
             model = self._policy.tier(tier).model
             started = time.perf_counter()
+            # Current-span context so provider/verify spans nest under
+            # the attempt; exited explicitly on continue/return paths.
+            span_ctx = tracer.start_as_current_span(f"cascade.attempt.{tier}")
+            attempt_span = span_ctx.__enter__()
+            attempt_span.set_attribute("cascadegate.tier", tier)
+            attempt_span.set_attribute("cascadegate.model", model)
             try:
-                result = await self._providers[tier].complete(
-                    CompletionRequest(
-                        model=model,
-                        messages=messages,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        request_id=request_id,
+                with tracer.start_as_current_span("provider.complete"):
+                    result = await self._providers[tier].complete(
+                        CompletionRequest(
+                            model=model,
+                            messages=messages,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            request_id=request_id,
+                        )
                     )
-                )
             except ProviderError as exc:
                 # A provider failure escalates like a verification failure,
                 # unless this was the last tier — then it propagates.
@@ -151,12 +160,27 @@ class Cascade:
                         cost_usd=Decimal(0),
                     )
                 )
+                attempt_span.set_attribute("cascadegate.verdict", "error")
+                attempt_span.set_attribute(
+                    "cascadegate.failure", type(exc).__name__
+                )
+                span_ctx.__exit__(None, None, None)
                 last_error = exc
                 continue
 
-            verification = verify_answer(
-                result.text, requires_json=decision.features.requires_json
-            )
+            with tracer.start_as_current_span("verify") as verify_span:
+                verification = verify_answer(
+                    result.text, requires_json=decision.features.requires_json
+                )
+                verify_span.set_attribute(
+                    "cascadegate.verification",
+                    "pass" if verification.passed else "fail",
+                )
+                if verification.failures:
+                    verify_span.set_attribute(
+                        "cascadegate.failure_codes",
+                        ",".join(verification.failures),
+                    )
             cost = self._ledger.price(tier, result.usage)
             attempts.append(
                 Attempt(
@@ -168,6 +192,11 @@ class Cascade:
                     cost_usd=cost,
                 )
             )
+            attempt_span.set_attribute(
+                "cascadegate.verdict", "pass" if verification.passed else "fail"
+            )
+            attempt_span.set_attribute("cascadegate.cost_usd", float(cost))
+            span_ctx.__exit__(None, None, None)
             total_usage = TokenUsage(
                 total_usage.prompt_tokens + result.usage.prompt_tokens,
                 total_usage.completion_tokens + result.usage.completion_tokens,

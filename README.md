@@ -167,6 +167,26 @@ clean 429s — a tenant over budget gets a clear error, never a silent
 downgrade (cache hits stay free). Breaker states, retry counts, and
 rate-limit rejections are at `GET /v1/resilience/metrics`.
 
+## Observability
+
+If it isn't on a dashboard, it didn't happen. `GET /metrics` exposes
+Prometheus metrics: request rate by route/final tier, latency
+histograms, estimated cost rate, tokens, provider attempts,
+escalations, cache hit rate, verification failures by code, circuit
+breaker state, and rate/budget rejections. No prompt text and no
+tenant label on any metric — label values come from small fixed sets
+only. A Grafana dashboard (cost/latency/quality panels) lives at
+`deploy/grafana/cascadegate-dashboard.json` (import it and pick your
+Prometheus datasource), and alert-rule examples including error-budget
+burn are in `deploy/prometheus/alerts.yml`.
+
+Every chat request also produces one OpenTelemetry trace:
+`chat_completion` → cascade attempts → `provider.complete` + `verify`
+per attempt, with tier/model/verdict/cost attributes and never any
+prompt text. Export is opt-in: `OTEL_TRACES_EXPORTER=console` prints
+spans to stdout; install an OTLP exporter package to ship traces to a
+collector in production.
+
 ## Evals
 
 Quality and cost claims are measured, not vibes: a versioned golden
