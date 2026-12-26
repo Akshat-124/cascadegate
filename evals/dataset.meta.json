@@ -1,0 +1,23 @@
+{
+  "version": "golden-v1",
+  "created": "2026-12-26",
+  "size": 204,
+  "by_category": {
+    "coding": 34,
+    "json_extraction": 34,
+    "math_reasoning": 34,
+    "simple_qa": 34,
+    "summarization": 34,
+    "support_replies": 34
+  },
+  "by_difficulty": {
+    "easy": 67,
+    "hard": 68,
+    "medium": 69
+  },
+  "by_source": {
+    "handwritten": 68,
+    "template": 136
+  },
+  "labelling": "Original items written for this repo: handwritten Q/A and coding tasks, plus reviewed templates with curated seeds; arithmetic answers computed by the builder. No external dataset was copied."
+}
