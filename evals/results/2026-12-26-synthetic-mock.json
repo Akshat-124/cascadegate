@@ -1,0 +1,50 @@
+{
+  "kind": "synthetic/mock \u2014 not a measurement of any real model",
+  "dataset_version": "golden-v1",
+  "dataset_size": 204,
+  "date": "2026-12-26",
+  "seed": 42,
+  "pricing": "example pricing from app/policy.yaml (dated there)",
+  "strategies": [
+    {
+      "strategy": "always_cheap",
+      "requests": 204,
+      "quality_pass_rate": 0.7598039215686274,
+      "cost_per_1k_requests_usd": 0.0,
+      "p50_latency_ms": 137.7119013435168,
+      "p95_latency_ms": 187.28799545387247,
+      "escalation_rate": 0.0,
+      "failure_rate": 0.04411764705882353
+    },
+    {
+      "strategy": "always_frontier",
+      "requests": 204,
+      "quality_pass_rate": 0.9362745098039216,
+      "cost_per_1k_requests_usd": 0.11439950980392158,
+      "p50_latency_ms": 1285.0527286405425,
+      "p95_latency_ms": 1718.1045626813088,
+      "escalation_rate": 0.0,
+      "failure_rate": 0.0
+    },
+    {
+      "strategy": "rules_router",
+      "requests": 204,
+      "quality_pass_rate": 0.7843137254901961,
+      "cost_per_1k_requests_usd": 0.00806127450980392,
+      "p50_latency_ms": 175.00032336369014,
+      "p95_latency_ms": 680.7296233307482,
+      "escalation_rate": 0.0,
+      "failure_rate": 0.029411764705882353
+    },
+    {
+      "strategy": "cascade",
+      "requests": 204,
+      "quality_pass_rate": 0.8137254901960784,
+      "cost_per_1k_requests_usd": 0.012325980392156861,
+      "p50_latency_ms": 175.00032336369014,
+      "p95_latency_ms": 709.3780973309913,
+      "escalation_rate": 0.029411764705882353,
+      "failure_rate": 0.0
+    }
+  ]
+}

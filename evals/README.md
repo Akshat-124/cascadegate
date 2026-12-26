@@ -46,8 +46,27 @@ agreement (`tests/test_dataset.py`).
 checks against mock providers and exits non-zero on regression. These
 are synthetic behaviour checks, not quality or cost measurements.
 
-## Results
+## Baseline runner and Pareto chart (`runner.py`, #12)
 
-Baseline comparison and the cost/quality Pareto chart land in
-`evals/results/` with issue #12, each run carrying dataset version,
-size, and date.
+One command reproduces the full comparison and chart:
+
+```bash
+python -m evals.runner
+```
+
+It compares always-cheap, always-frontier, rules router, and cascade
+on quality pass rate, cost per 1K requests, p50/p95 latency,
+escalation rate, and failure rate, writing a results table
+(`evals/results/<date>-synthetic-mock.md` + `.json`) and a matplotlib
+Pareto chart (`evals/results/pareto-synthetic.svg`).
+
+Default providers are synthetic (`synthetic.py`): seeded stand-ins
+with an invented tier/difficulty quality model, simulated latency, and
+occasional simulated errors — offline, zero external calls. Every
+reported number carries dataset version, size, date, and seed, and is
+labelled synthetic/mock. **Synthetic numbers demonstrate the harness;
+they are not measurements of any real model and must not be quoted as
+real quality or cost savings.** Pricing is the policy file's dated
+example pricing. Rubric items are scored by a keyword-coverage proxy
+in synthetic runs; results include a human spot-check sample of
+rubric verdicts, and a judge/human scores criteria on real runs.
