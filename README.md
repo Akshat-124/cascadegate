@@ -122,9 +122,12 @@ summarization, JSON extraction, coding, math/reasoning, and support
 replies, balanced by difficulty) with machine-checkable expectations
 and rubrics, schema-validated in CI. See
 [evals/README.md](evals/README.md) for how items were created and
-labelled. No results are claimed until the runner (#12) measures them
-with dataset version, size, and date attached; mock/synthetic runs
-are labelled synthetic.
+labelled. The baseline runner (`python -m evals.runner`) compares
+always-cheap, always-frontier, rules router, and cascade and writes a
+cost/quality Pareto chart to `evals/results/`, every number carrying
+dataset version, size, and date. Default runs use seeded synthetic
+providers and are labelled synthetic/mock — they demonstrate the
+harness, not real model quality or real savings.
 
 ## Testing and the eval gate
 
