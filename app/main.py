@@ -35,6 +35,7 @@ from app.providers import (
     ProviderTimeoutError,
     TokenUsage,
 )
+from app.resilience import CircuitBreaker, RateLimiter, ResilientProvider
 from app.router import RulesRouter
 from app.schemas import (
     ChatCompletionRequest,
@@ -66,6 +67,26 @@ else:
     raise RuntimeError(
         f"Unknown PROVIDER_MODE '{settings.provider_mode}'; expected 'mock' or 'http'"
     )
+# Resilience (#14): every provider sits behind a circuit breaker with
+# jittered retries for transient failures; the cascade escalates when
+# a breaker is open. Per-tenant rate limits apply at the edge.
+breakers = {
+    name: CircuitBreaker(
+        name=provider.name,
+        failure_threshold=policy.resilience.breaker_failure_threshold,
+        reset_timeout_seconds=policy.resilience.breaker_reset_timeout_seconds,
+    )
+    for name, provider in providers.items()
+}
+providers = {
+    name: ResilientProvider(
+        provider,
+        breakers[name],
+        max_retries=policy.resilience.max_retries,
+    )
+    for name, provider in providers.items()
+}
+rate_limiter = RateLimiter()
 cascade = Cascade(providers=providers, policy=policy, ledger=ledger)
 # Semantic cache (#13): in-memory by default, Redis with
 # CACHE_BACKEND=redis (docker-compose). Redis unreachable at startup
@@ -160,6 +181,22 @@ def cache_metrics() -> dict:
     return cache.metrics.snapshot()
 
 
+@app.get("/v1/resilience/metrics", tags=["ops"])
+def resilience_metrics() -> dict:
+    """Circuit breaker states, retry counts, and rate-limit rejections."""
+    return {
+        "circuit_breakers": {
+            tier: breaker.snapshot() for tier, breaker in breakers.items()
+        },
+        "retries": {
+            tier: provider.retries
+            for tier, provider in providers.items()
+            if isinstance(provider, ResilientProvider)
+        },
+        "rate_limiter": rate_limiter.snapshot(),
+    }
+
+
 @app.post(
     "/v1/chat/completions",
     response_model=ChatCompletionResponse,
@@ -188,6 +225,21 @@ async def create_chat_completion(
     response.headers["X-Route-Reason"] = decision.reason
 
     tenant = (request.headers.get("X-Tenant-Id") or "default")[:64]
+    tenant_config = policy.tenant(tenant)
+    if tenant_config is not None:
+        allowed, retry_after = rate_limiter.allow(
+            tenant, tenant_config.requests_per_minute
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"Rate limit exceeded for tenant '{tenant}': "
+                    f"{tenant_config.requests_per_minute} requests/minute. "
+                    f"Retry after {retry_after:.0f}s."
+                ),
+                headers={"Retry-After": str(int(retry_after) + 1)},
+            )
     prompt_text = next(
         (m.content for m in reversed(messages) if m.role == "user"), ""
     )
@@ -227,6 +279,20 @@ async def create_chat_completion(
     response.headers["X-Cache"] = (
         "miss" if cache.cacheable(prompt_text, decision.features) else "bypass"
     )
+
+    # Budget limit: clear 429, never a silent downgrade. Cache hits
+    # above are free and already served.
+    if tenant_config is not None:
+        spent = ledger.tenant_cost(tenant)
+        if spent >= tenant_config.monthly_budget_usd:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"Monthly budget exceeded for tenant '{tenant}': "
+                    f"spent ${spent:.4f} of "
+                    f"${tenant_config.monthly_budget_usd:.2f} budget."
+                ),
+            )
 
     try:
         outcome = await cascade.run(

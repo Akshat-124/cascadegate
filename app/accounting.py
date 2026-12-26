@@ -115,6 +115,12 @@ class UsageLedger:
                 bucket.add(usage, cost, cached=cached, escalated=escalated)
         return cost
 
+    def tenant_cost(self, tenant: str) -> Decimal:
+        """Total recorded spend for one tenant (budget enforcement)."""
+        with self._lock:
+            bucket = self._by_tenant.get(tenant)
+            return bucket.cost_usd if bucket else Decimal(0)
+
     def summary(self, tenant: str | None = None) -> dict:
         with self._lock:
             if tenant is not None:
